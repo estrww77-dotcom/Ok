@@ -1,2 +1,4 @@
 - [SSRF scanner guard](ssrf-scanner-guard.md) — security tools that fetch user-supplied URLs must block private/internal IPs at both the route and fetch layer.
 - [Drizzle execute rows](drizzle-execute-rows.md) — db.execute() with node-postgres returns QueryResult; use .rows[0] not array destructuring.
+- [Attack route input integrity](attack-route-integrity.md) — attack routes must derive checkType/evidence from DB records, never trust client overrides.
+- [Async abort pattern](async-abort-pattern.md) — fire-and-forget async tasks need a DB-polled abort flag; throw a sentinel error to short-circuit and skip final status overwrite.
