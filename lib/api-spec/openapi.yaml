@@ -3,13 +3,15 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: CyberSec Scanner API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: scans
+    description: Security scan operations
 paths:
   /healthz:
     get:
@@ -24,6 +26,128 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /scans:
+    get:
+      operationId: listScans
+      tags: [scans]
+      summary: List all scans
+      description: Returns all past security scans ordered by recency
+      responses:
+        "200":
+          description: List of scans
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Scan"
+    post:
+      operationId: createScan
+      tags: [scans]
+      summary: Start a new security scan
+      description: Kicks off a vulnerability scan against the given target URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScanInput"
+      responses:
+        "201":
+          description: Scan created and started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        "400":
+          description: Invalid URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /scans/{scanId}:
+    get:
+      operationId: getScan
+      tags: [scans]
+      summary: Get scan status and results
+      description: Returns the scan record along with all discovered vulnerability findings
+      parameters:
+        - name: scanId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Scan detail with findings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanDetail"
+        "404":
+          description: Scan not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /scans/{scanId}/cancel:
+    post:
+      operationId: cancelScan
+      tags: [scans]
+      summary: Cancel a running scan
+      parameters:
+        - name: scanId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Scan cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Scan"
+        "404":
+          description: Scan not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /vulnerabilities:
+    get:
+      operationId: listVulnerabilityTypes
+      tags: [scans]
+      summary: Get vulnerability catalog
+      description: Returns all supported vulnerability check types with descriptions
+      responses:
+        "200":
+          description: Vulnerability catalog
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/VulnerabilityType"
+
+  /scans/stats:
+    get:
+      operationId: getScanStats
+      tags: [scans]
+      summary: Get aggregate scan statistics
+      description: Returns totals for scans run, vulnerabilities found, and breakdown by severity
+      responses:
+        "200":
+          description: Aggregate stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanStats"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +158,159 @@ components:
       required:
         - status
 
+    ScanInput:
+      type: object
+      required:
+        - url
+      properties:
+        url:
+          type: string
+          description: The target URL to scan (must be http:// or https://)
+
+    Scan:
+      type: object
+      required:
+        - id
+        - url
+        - status
+        - createdAt
+        - riskScore
+        - findingsCount
+      properties:
+        id:
+          type: integer
+        url:
+          type: string
+        status:
+          type: string
+          enum: [pending, running, completed, failed, cancelled]
+        riskScore:
+          type: integer
+          description: 0-100 risk score, higher = more vulnerable
+        findingsCount:
+          type: integer
+        createdAt:
+          type: string
+        completedAt:
+          type: ["string", "null"]
+        errorMessage:
+          type: ["string", "null"]
+
+    Finding:
+      type: object
+      required:
+        - id
+        - scanId
+        - checkType
+        - severity
+        - title
+        - description
+        - recommendation
+      properties:
+        id:
+          type: integer
+        scanId:
+          type: integer
+        checkType:
+          type: string
+        severity:
+          type: string
+          enum: [critical, high, medium, low, info]
+        title:
+          type: string
+        description:
+          type: string
+        evidence:
+          type: ["string", "null"]
+        recommendation:
+          type: string
+        cvssScore:
+          type: ["number", "null"]
+
+    ScanDetail:
+      type: object
+      required:
+        - id
+        - url
+        - status
+        - createdAt
+        - riskScore
+        - findingsCount
+        - findings
+      properties:
+        id:
+          type: integer
+        url:
+          type: string
+        status:
+          type: string
+          enum: [pending, running, completed, failed, cancelled]
+        riskScore:
+          type: integer
+        findingsCount:
+          type: integer
+        createdAt:
+          type: string
+        completedAt:
+          type: ["string", "null"]
+        errorMessage:
+          type: ["string", "null"]
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/Finding"
+
+    VulnerabilityType:
+      type: object
+      required:
+        - checkType
+        - name
+        - description
+        - severity
+        - category
+      properties:
+        checkType:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        severity:
+          type: string
+          enum: [critical, high, medium, low, info]
+        category:
+          type: string
+
+    ScanStats:
+      type: object
+      required:
+        - totalScans
+        - completedScans
+        - totalFindings
+        - criticalCount
+        - highCount
+        - mediumCount
+        - avgRiskScore
+      properties:
+        totalScans:
+          type: integer
+        completedScans:
+          type: integer
+        totalFindings:
+          type: integer
+        criticalCount:
+          type: integer
+        highCount:
+          type: integer
+        mediumCount:
+          type: integer
+        avgRiskScore:
+          type: number
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string

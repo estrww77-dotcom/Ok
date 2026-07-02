@@ -1,0 +1,27 @@
+kind = "web"
+previewPath = "/"
+title = "CyberSec Scanner"
+version = "1.0.0"
+id = "artifacts/cybersec-scanner"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 19710
+
+[services.development]
+run = "pnpm --filter @workspace/cybersec-scanner run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/cybersec-scanner", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/cybersec-scanner/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "19710"
+BASE_PATH = "/"

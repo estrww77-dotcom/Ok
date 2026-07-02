@@ -1,0 +1,2 @@
+- [SSRF scanner guard](ssrf-scanner-guard.md) — security tools that fetch user-supplied URLs must block private/internal IPs at both the route and fetch layer.
+- [Drizzle execute rows](drizzle-execute-rows.md) — db.execute() with node-postgres returns QueryResult; use .rows[0] not array destructuring.
