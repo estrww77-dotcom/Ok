@@ -695,6 +695,170 @@ async function checkRateLimit(url: string): Promise<ScanFinding[]> {
   return findings;
 }
 
+async function checkStoredXss(url: string): Promise<ScanFinding[]> {
+  const findings: ScanFinding[] = [];
+  const parsed = parseUrl(url);
+  const base = `${parsed.protocol}//${parsed.host}`;
+  const probe = `XSSTEST${Math.random().toString(36).slice(2, 8)}`;
+  const xssPayload = `<img src=x onerror=alert('${probe}')>`;
+
+  const pageRes = await fetchTarget(url, { headers: { Accept: "text/html" } });
+  if (!pageRes) return findings;
+  const pageBody = await pageRes.text().catch(() => "");
+
+  const formActions = [...pageBody.matchAll(/<form[^>]+action=["']?([^"'\s>]+)/gi)].map((m) => m[1]);
+  const inputNames = [
+    ...[...pageBody.matchAll(/<(?:input|textarea)[^>]+name=["']([^"']+)/gi)].map((m) => m[1]),
+    "comment", "message", "body", "content", "text", "review",
+  ].slice(0, 8);
+
+  const endpoints = formActions.length > 0
+    ? formActions.map((a) => a.startsWith("http") ? a : `${base}${a.startsWith("/") ? a : "/" + a}`)
+    : [`${base}/comment`, `${base}/api/comment`, `${base}/post`, `${base}/review`, `${base}/contact`];
+
+  for (const endpoint of endpoints.slice(0, 3)) {
+    for (const inputName of inputNames.slice(0, 4)) {
+      const r = await fetchTarget(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `${inputName}=${encodeURIComponent(xssPayload)}&submit=1`,
+      });
+      if (!r) continue;
+      if (r.status === 200 || r.status === 201 || r.status === 302) {
+        const rb = await r.text().catch(() => "");
+        if (rb.includes(xssPayload) || rb.includes(probe)) {
+          findings.push({
+            checkType: "stored_xss",
+            severity: "critical",
+            title: "Stored Cross-Site Scripting (Persistent XSS)",
+            description: `A payload submitted to \`${endpoint}\` via the \`${inputName}\` field is reflected in the response, indicating stored XSS. Unlike reflected XSS, stored payloads execute for every user who views the affected page — enabling mass session hijacking, credential theft, and defacement.`,
+            evidence: `POST ${endpoint}\n${inputName}=${xssPayload}\nPayload found in response`,
+            recommendation: "HTML-encode all stored user input before rendering. Implement a strict Content-Security-Policy. Use a sanitization library (DOMPurify) for any rich-text input.",
+            cvssScore: 9.6,
+          });
+          return findings;
+        }
+      }
+    }
+  }
+  return findings;
+}
+
+async function checkHtmlInjection(url: string): Promise<ScanFinding[]> {
+  const findings: ScanFinding[] = [];
+  const parsed = parseUrl(url);
+  const base = `${parsed.protocol}//${parsed.host}`;
+  const probe = `<b>HTMLINJECT${Math.random().toString(36).slice(2, 6)}</b>`;
+  const paramNames = ["name", "q", "search", "text", "message", "content", "title", "input", "term"];
+
+  for (const param of paramNames) {
+    const testUrl = `${base}?${param}=${encodeURIComponent(probe)}`;
+    const res = await fetchTarget(testUrl, { headers: { Accept: "text/html" } });
+    if (!res) continue;
+    const body = await res.text().catch(() => "");
+    if (body.includes(probe)) {
+      findings.push({
+        checkType: "html_injection",
+        severity: "medium",
+        title: "HTML Injection",
+        description: `The \`${param}\` parameter reflects HTML markup without sanitization. Attackers can inject fake content, phishing forms, or fully restyle the page for victims who follow a crafted URL — no JavaScript required.`,
+        evidence: `GET ${testUrl}\nProbe: ${probe}\nHTML reflected unescaped in response`,
+        recommendation: "Escape all HTML special characters in user-controlled output. Use template engine auto-escaping or `htmlspecialchars()` / `textContent` in JavaScript.",
+        cvssScore: 6.1,
+      });
+      return findings;
+    }
+  }
+  return findings;
+}
+
+async function checkCommandInjection(url: string): Promise<ScanFinding[]> {
+  const findings: ScanFinding[] = [];
+  const parsed = parseUrl(url);
+  const base = `${parsed.protocol}//${parsed.host}`;
+  const marker = `CMDINJ${Math.random().toString(36).slice(2, 8)}`;
+  const probes = [
+    `; echo ${marker}`,
+    `| echo ${marker}`,
+    `\`echo ${marker}\``,
+    `$(echo ${marker})`,
+    `%0aecho%20${marker}`,
+    `& echo ${marker}`,
+  ];
+  const paramNames = ["host", "ping", "url", "ip", "cmd", "exec", "command", "file", "path", "domain", "server"];
+
+  for (const param of paramNames) {
+    for (const payload of probes) {
+      const testUrl = `${base}?${param}=${encodeURIComponent(payload)}`;
+      const res = await fetchTarget(testUrl, { headers: { Accept: "text/html" } });
+      if (!res) continue;
+      const body = await res.text().catch(() => "");
+      if (body.includes(marker)) {
+        findings.push({
+          checkType: "command_injection",
+          severity: "critical",
+          title: "OS Command Injection",
+          description: `The \`${param}\` parameter passes user input directly to a shell command. The probe \`${payload}\` caused the server to echo the marker in the response. An attacker can execute arbitrary OS commands, read /etc/passwd, create backdoors, or achieve full server takeover.`,
+          evidence: `GET ${testUrl}\nPayload: ${payload}\nMarker '${marker}' found in response`,
+          recommendation: "Never pass user input to shell functions (exec, system, popen). Use language-native APIs. If shell execution is unavoidable, use strict input allowlisting and argument escaping with `escapeshellarg()`.",
+          cvssScore: 9.9,
+        });
+        return findings;
+      }
+    }
+  }
+  return findings;
+}
+
+async function checkFileUpload(url: string): Promise<ScanFinding[]> {
+  const findings: ScanFinding[] = [];
+  const parsed = parseUrl(url);
+  const base = `${parsed.protocol}//${parsed.host}`;
+  const uploadPaths = [
+    "/upload", "/api/upload", "/upload.php", "/file/upload",
+    "/api/file", "/media/upload", "/admin/upload", "/assets/upload",
+    "/api/files", "/files/upload",
+  ];
+
+  for (const path of uploadPaths) {
+    const testUrl = `${base}${path}`;
+    const headRes = await fetchTarget(testUrl, { method: "HEAD" });
+    if (!headRes || headRes.status === 404 || headRes.status === 405) continue;
+
+    const boundary = `----FormBoundary${Math.random().toString(36).slice(2)}`;
+    const body = [
+      `--${boundary}`,
+      `Content-Disposition: form-data; name="file"; filename="test.html"`,
+      `Content-Type: text/html`,
+      ``,
+      `<html><body>UPLOAD_TEST</body></html>`,
+      `--${boundary}--`,
+    ].join("\r\n");
+
+    const uploadRes = await fetchTarget(testUrl, {
+      method: "POST",
+      headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
+      body,
+    });
+
+    if (uploadRes && (uploadRes.status === 200 || uploadRes.status === 201)) {
+      const rb = await uploadRes.text().catch(() => "");
+      const pathMatch = rb.match(/["']?(\/[^"'\s<>]{0,100}\.(html?|php|js|txt))["']?/i);
+      findings.push({
+        checkType: "file_upload",
+        severity: "critical",
+        title: "Unrestricted File Upload",
+        description: `The endpoint \`${path}\` accepts file uploads without type restrictions. Attackers can upload HTML pages to deface your site, PHP shells for remote code execution, or JavaScript files served from your domain to hijack visitors.`,
+        evidence: `POST ${testUrl}\nHTTP ${uploadRes.status} — file accepted${pathMatch ? `\nUploaded path hint: ${pathMatch[1]}` : ""}`,
+        recommendation: "Validate file type by MIME content (not extension). Reject HTML/PHP/JS uploads. Store files outside the web root and serve via a dedicated file server that strips executable permissions.",
+        cvssScore: 9.8,
+      });
+      break;
+    }
+  }
+  return findings;
+}
+
 // ── risk score ─────────────────────────────────────────────────────────────
 
 const SEVERITY_WEIGHTS: Record<Severity, number> = {
@@ -731,6 +895,10 @@ export async function runScan(url: string): Promise<ScanFinding[]> {
     checkSqlInjection(url),
     checkDirectoryListing(url),
     checkRateLimit(url),
+    checkStoredXss(url),
+    checkHtmlInjection(url),
+    checkCommandInjection(url),
+    checkFileUpload(url),
   ]);
 
   const findings: ScanFinding[] = [];
@@ -909,5 +1077,33 @@ export const VULNERABILITY_CATALOG = [
     description: "No restriction on powerful browser APIs like camera and microphone for third-party scripts.",
     severity: "low" as Severity,
     category: "Security Headers",
+  },
+  {
+    checkType: "stored_xss",
+    name: "Stored XSS (Persistent)",
+    description: "User input stored in the database is rendered unescaped, executing scripts for every visitor of the affected page.",
+    severity: "critical" as Severity,
+    category: "Injection",
+  },
+  {
+    checkType: "html_injection",
+    name: "HTML Injection",
+    description: "HTML markup in user input is rendered without sanitization, enabling fake content, phishing overlays, and page defacement.",
+    severity: "medium" as Severity,
+    category: "Injection",
+  },
+  {
+    checkType: "command_injection",
+    name: "OS Command Injection",
+    description: "User input is passed to shell commands, allowing arbitrary OS command execution and full server takeover.",
+    severity: "critical" as Severity,
+    category: "Injection",
+  },
+  {
+    checkType: "file_upload",
+    name: "Unrestricted File Upload",
+    description: "File upload endpoints accept HTML, PHP, or script files, enabling site defacement or remote code execution.",
+    severity: "critical" as Severity,
+    category: "File Security",
   },
 ];

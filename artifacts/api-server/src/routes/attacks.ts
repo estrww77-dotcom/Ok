@@ -2,17 +2,34 @@ import { Router, type IRouter } from "express";
 import { eq, and } from "drizzle-orm";
 import { db, attacksTable, findingsTable, scansTable } from "@workspace/db";
 import { isTargetAllowed } from "../lib/scanner";
-import { runAttack } from "../lib/attacker";
+import { runAttack, type AttackConfig } from "../lib/attacker";
 import { logger } from "../lib/logger";
 
 const router: IRouter = Router();
 
 // POST /attacks — start a new attack against a finding
 router.post("/attacks", async (req, res): Promise<void> => {
-  const { scanId, findingId } = req.body as {
+  const { scanId, findingId, config: rawConfig } = req.body as {
     scanId?: unknown;
     findingId?: unknown;
+    config?: unknown;
   };
+
+  // Sanitize optional visual-attack config — only safe string fields accepted
+  const config: AttackConfig | undefined = rawConfig && typeof rawConfig === "object" ? {
+    message: typeof (rawConfig as Record<string, unknown>).message === "string"
+      ? ((rawConfig as Record<string, unknown>).message as string).slice(0, 300).replace(/[<>]/g, "")
+      : undefined,
+    alias: typeof (rawConfig as Record<string, unknown>).alias === "string"
+      ? ((rawConfig as Record<string, unknown>).alias as string).slice(0, 50).replace(/[<>]/g, "")
+      : undefined,
+    theme: (["red", "green", "blue", "matrix"] as const).includes(
+      (rawConfig as Record<string, unknown>).theme as "red" | "green" | "blue" | "matrix"
+    ) ? (rawConfig as Record<string, unknown>).theme as "red" | "green" | "blue" | "matrix" : undefined,
+    imageUrl: typeof (rawConfig as Record<string, unknown>).imageUrl === "string"
+      ? ((rawConfig as Record<string, unknown>).imageUrl as string).slice(0, 500)
+      : undefined,
+  } : undefined;
 
   const parsedScanId = typeof scanId === "number" ? scanId : parseInt(String(scanId ?? ""), 10);
   const parsedFindingId = typeof findingId === "number" ? findingId : parseInt(String(findingId ?? ""), 10);
@@ -72,7 +89,7 @@ router.post("/attacks", async (req, res): Promise<void> => {
   // Run attack asynchronously — fire and forget
   (async () => {
     try {
-      await runAttack(attack.id, finding.checkType, targetUrl, finding.evidence ?? null);
+      await runAttack(attack.id, finding.checkType, targetUrl, finding.evidence ?? null, config);
     } catch (err) {
       logger.error({ err, attackId: attack.id }, "Top-level attack runner error");
     }
